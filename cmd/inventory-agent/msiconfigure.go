@@ -322,8 +322,10 @@ func purgeDataDir(dir string) error {
 	if filepath.Base(dir) != "inventory-agent" || filepath.Base(filepath.Dir(dir)) != "go-tangra" {
 		return fmt.Errorf("refusing to remove %s", dir)
 	}
-	// A file can be locked for a moment (an upgrade helper exiting, a
-	// virus scanner): retry for up to 30 s.
+	// An upgrade helper still running from staging holds its exe open.
+	stopProcessesUnder(dir)
+	// A file can be locked for a moment (a process exiting, a virus
+	// scanner): retry for up to 30 s.
 	var err error
 	for i := 0; i < 30; i++ {
 		if err = os.RemoveAll(dir); err == nil {

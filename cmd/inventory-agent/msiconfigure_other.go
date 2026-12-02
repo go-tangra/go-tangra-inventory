@@ -17,3 +17,5 @@ func defaultMSIDeps() msiDeps {
 		now:          time.Now,
 	}
 }
+
+func stopProcessesUnder(string) {}
