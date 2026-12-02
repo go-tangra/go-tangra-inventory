@@ -322,7 +322,16 @@ func purgeDataDir(dir string) error {
 	if filepath.Base(dir) != "inventory-agent" || filepath.Base(filepath.Dir(dir)) != "go-tangra" {
 		return fmt.Errorf("refusing to remove %s", dir)
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// A file can be locked for a moment (an upgrade helper exiting, a
+	// virus scanner): retry for up to 30 s.
+	var err error
+	for i := 0; i < 30; i++ {
+		if err = os.RemoveAll(dir); err == nil {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if err != nil {
 		return err
 	}
 	_ = os.Remove(filepath.Dir(dir)) // only when empty

@@ -172,7 +172,9 @@ func TestWindowsMSI(t *testing.T) {
 		t.Fatal("service still registered after the purge uninstall")
 	}
 	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("data directory after PURGE=1: %v", err)
+		out, _ := exec.Command("tasklist", "/v").CombinedOutput()
+		t.Logf("processes:\n%s", out)
+		t.Fatalf("data directory left after PURGE=1")
 	}
 }
 
