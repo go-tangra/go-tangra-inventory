@@ -342,7 +342,13 @@ jobs:
     needs:
       - go
     steps:
-      # Linux sysfs fixtures have names Windows cannot check out (b8:16).
+      # Linux sysfs fixtures have names Windows cannot check out (b8:16): git
+      # refuses them in the index unless protectNTFS is off, and the sparse
+      # checkout keeps them off the disk.
+      - name: allow the index to hold Linux-only paths
+        shell: bash
+        run: git config --global core.protectNTFS false
+
       - uses: actions/checkout@v4
         with:
           sparse-checkout-cone-mode: false
