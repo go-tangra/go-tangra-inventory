@@ -342,7 +342,13 @@ jobs:
     needs:
       - go
     steps:
+      # Linux sysfs fixtures have names Windows cannot check out (b8:16).
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !internal/agentfacts/testdata/sysblock/
 
       - uses: actions/setup-go@v5
         with:
