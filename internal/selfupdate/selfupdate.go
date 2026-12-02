@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/go-tangra/go-tangra-inventory/v4/internal/agentrelease"
@@ -37,12 +38,22 @@ const (
 	ReasonPackageDBMismatch  = "package_db_mismatch"
 )
 
+// helperName is the staged copy of the agent that performs the swap. Windows
+// runs only files with an executable extension, so it needs ".exe" there.
+var helperName = helperFile(runtime.GOOS)
+
+func helperFile(goos string) string {
+	if goos == "windows" {
+		return "inventory-agent-helper.exe"
+	}
+	return "inventory-agent-helper"
+}
+
 // Bounds and names.
 const (
 	MaxArtifactSize = agentrelease.MaxArtifactSize
 	stateFile       = "state.json"
 	lockFile        = "lock"
-	helperName      = "inventory-agent-helper"
 	backupName      = "inventory-agent.prev"
 	staleLock       = 30 * time.Minute
 	pollInterval    = 2 * time.Second

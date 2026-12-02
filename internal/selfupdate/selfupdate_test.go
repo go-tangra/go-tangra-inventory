@@ -284,3 +284,12 @@ func TestCheckAndUpdate(t *testing.T) {
 		t.Fatalf("up to date = %+v %v", res, err)
 	}
 }
+
+func TestHelperFileHasWindowsExtension(t *testing.T) {
+	if got := helperFile("windows"); got != "inventory-agent-helper.exe" {
+		t.Fatalf("windows helper = %q", got)
+	}
+	if got := helperFile("linux"); got != "inventory-agent-helper" {
+		t.Fatalf("linux helper = %q", got)
+	}
+}
