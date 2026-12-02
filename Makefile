@@ -2,7 +2,7 @@ GO        ?= go
 PKGS      := $(shell $(GO) list ./... | grep -v /ui/)
 COVER_OUT := coverage.out
 
-.PHONY: lint vuln test test-integration cover fuzz proto-check generate ui-build build build-ui image agent-windows agent-linux agent packages agent-release agent-release-dev release-check e2e-upgrade test-agent-certs
+.PHONY: lint vuln test test-integration cover fuzz proto-check generate ui-build build build-ui image agent-windows agent-linux agent packages agent-release agent-release-dev release-check e2e-upgrade e2e-windows test-agent-certs
 
 lint:
 	$(GO) vet ./...
@@ -166,3 +166,9 @@ test-agent-certs:
 # systemd (Docker, privileged containers; CI job e2e-upgrade).
 e2e-upgrade:
 	$(GO) test -tags e2e -count=1 -timeout 40m -v ./tests/e2e/...
+
+# The Windows agent end to end (tests/e2e/windows_test.go): run on Windows
+# from an elevated prompt; installs, upgrades and removes the
+# FreyaInventoryAgent service (CI job e2e-windows on windows-latest).
+e2e-windows:
+	$(GO) test -tags e2e -count=1 -timeout 25m -v -run TestWindowsAgent ./tests/e2e/...
