@@ -89,7 +89,14 @@ if ($CaPath) { $props.CA_FILE = $CaPath }
 if ($ServerName) { $props.SERVER_NAME = $ServerName }
 
 function Invoke-Com($Object, [string]$Name, [Reflection.BindingFlags]$Kind, [object[]]$Arguments) {
-    $Object.GetType().InvokeMember($Name, $Kind, $null, $Object, $Arguments)
+    # COM objects and values reach here wrapped in PSObject; IDispatch
+    # needs the raw objects (else DISP_E_TYPEMISMATCH).
+    $raw = $null
+    if ($null -ne $Arguments) {
+        $raw = [object[]]@($Arguments | ForEach-Object { if ($_ -is [psobject]) { $_.psobject.BaseObject } else { $_ } })
+    }
+    $target = if ($Object -is [psobject]) { $Object.psobject.BaseObject } else { $Object }
+    $target.GetType().InvokeMember($Name, $Kind, $null, $target, $raw)
 }
 $call = [Reflection.BindingFlags]::InvokeMethod
 $set = [Reflection.BindingFlags]::SetProperty
