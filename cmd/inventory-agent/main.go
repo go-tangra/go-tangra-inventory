@@ -6,7 +6,8 @@
 // Subcommands (feature 023): `update [-check]` checks the enrolled platform
 // for a newer agent and upgrades; `upgrade-apply -state <file>` is the helper
 // the agent itself starts to install a verified upgrade; `configure` writes
-// command-line settings into the packaged agent.yaml and starts the service.
+// command-line settings into the packaged agent.yaml and starts the service;
+// `msi-configure` is the same for the Windows MSI (run by the package).
 package main
 
 import (
@@ -44,6 +45,8 @@ func main() {
 			os.Exit(runApply(os.Args[2:], os.Stderr, defaultDeps()))
 		case "configure":
 			os.Exit(runConfigure(os.Args[2:], os.Stdin, os.Stderr, defaultConfigureDeps()))
+		case "msi-configure":
+			os.Exit(runMSIConfigure(os.Args[2:], os.Stderr, defaultMSIDeps()))
 		}
 	}
 	var (

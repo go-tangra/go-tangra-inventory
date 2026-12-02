@@ -855,7 +855,7 @@ message StreamRequest {
 message AgentPlatform {
   string os = 1;                     // linux | windows
   string arch = 2;                   // amd64 | arm64
-  string install_type = 3;           // deb | rpm | binary
+  string install_type = 3;           // deb | rpm | binary | msi
 }
 
 // Command is a directive streamed to a connected agent. It carries no secrets.

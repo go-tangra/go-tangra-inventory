@@ -20,12 +20,18 @@ type InstallInputs struct {
 	DpkgOK     bool
 	RPMQuery   string
 	RPMOK      bool
+	// MSI: Windows only, the MSI package registered this executable as its
+	// installed agent (HKLM\SOFTWARE\go-tangra\inventory-agent).
+	MSI bool
 }
 
-// DetectInstallType returns deb or rpm when the running executable is the
-// one the installed package owns, binary otherwise (Windows agents and
-// manual installs replace the binary in place).
+// DetectInstallType returns deb, rpm or msi when the running executable is
+// the one the installed package owns, binary otherwise (manual installs
+// replace the binary in place).
 func DetectInstallType(in InstallInputs) string {
+	if in.GOOS == "windows" && in.MSI {
+		return "msi"
+	}
 	if in.GOOS != "linux" || in.Executable != PackagedExecutable {
 		return "binary"
 	}

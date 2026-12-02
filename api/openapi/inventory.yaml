@@ -113,7 +113,7 @@ components:
         version: { type: string }
         os: { type: string, enum: ['', linux, windows] }
         arch: { type: string, enum: ['', amd64, arm64] }
-        install_type: { type: string, enum: ['', deb, rpm, binary] }
+        install_type: { type: string, enum: ['', deb, rpm, binary, msi] }
         online: { type: boolean }
         connected_at: { type: string, format: date-time }
         last_seen: { type: string, format: date-time }

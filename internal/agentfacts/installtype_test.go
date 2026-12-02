@@ -9,6 +9,8 @@ func TestDetectInstallType(t *testing.T) {
 		want string
 	}{
 		{"windows", InstallInputs{GOOS: "windows", Executable: `C:\Program Files\agent\inventory-agent.exe`}, "binary"},
+		{"windows msi", InstallInputs{GOOS: "windows", Executable: `C:\Program Files\go-tangra\inventory-agent\inventory-agent.exe`, MSI: true}, "msi"},
+		{"msi flag off windows", InstallInputs{GOOS: "linux", Executable: "/opt/agent/inventory-agent", MSI: true}, "binary"},
 		{"deb", InstallInputs{GOOS: "linux", Executable: "/usr/bin/inventory-agent", DpkgStatus: "install ok installed", DpkgOK: true}, "deb"},
 		{"deb half-configured", InstallInputs{GOOS: "linux", Executable: "/usr/bin/inventory-agent", DpkgStatus: "install ok half-configured", DpkgOK: true}, "binary"},
 		{"deb removed", InstallInputs{GOOS: "linux", Executable: "/usr/bin/inventory-agent", DpkgStatus: "deinstall ok config-files", DpkgOK: true}, "binary"},

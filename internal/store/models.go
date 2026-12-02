@@ -555,7 +555,7 @@ type Agent struct {
 	// Platform reported on StreamCommands (feature 023).
 	OS             string    `json:"os,omitempty"`           // linux | windows
 	Arch           string    `json:"arch,omitempty"`         // amd64 | arm64
-	InstallType    string    `json:"install_type,omitempty"` // deb | rpm | binary
+	InstallType    string    `json:"install_type,omitempty"` // deb | rpm | binary | msi
 	Capabilities   []string  `json:"capabilities,omitempty"` // e.g. upgrade.v1
 	PlatformSeenAt time.Time `json:"platform_seen_at"`
 	// How the agent enrolled (feature 029): EnrolledViaToken or
@@ -602,6 +602,8 @@ type AgentRelease struct {
 	Version        string          `json:"version"`
 	Manifest       []byte          `json:"-"` // exact signed bytes
 	Signature      []byte          `json:"-"` // 64-byte Ed25519
+	MSIManifest    []byte          `json:"-"` // exact signed bytes of agent-release-msi.json (nil: no MSI packages)
+	MSISignature   []byte          `json:"-"`
 	KeyID          string          `json:"key_id"`
 	ManifestSHA256 string          `json:"manifest_sha256"`
 	Source         string          `json:"source"` // bundled | import

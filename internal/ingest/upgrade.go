@@ -70,7 +70,7 @@ func (s *Server) activeDownloads() int {
 var (
 	agentOSes     = set("linux", "windows")
 	agentArches   = set("amd64", "arm64")
-	installTypes  = set(agentrelease.InstallDeb, agentrelease.InstallRPM, agentrelease.InstallBinary)
+	installTypes  = set(agentrelease.InstallDeb, agentrelease.InstallRPM, agentrelease.InstallBinary, agentrelease.InstallMSI)
 	errNoUpgrades = status.Error(codes.Unimplemented, "agent upgrades are not enabled")
 )
 

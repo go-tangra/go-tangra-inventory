@@ -15,7 +15,7 @@ import (
 var cmd45 = Command{RequestID: "req-1", TargetVersion: "4.5.0"}
 
 func TestUpgradeHappyPaths(t *testing.T) {
-	for _, p := range []agentrelease.Platform{debP, rpmP, binP, winP} {
+	for _, p := range []agentrelease.Platform{debP, rpmP, binP, winP, msiP} {
 		t.Run(p.String(), func(t *testing.T) {
 			f := newFixture(t, "4.4.0", p)
 			if err := f.u.Upgrade(context.Background(), cmd45); err != nil {

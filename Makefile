@@ -167,8 +167,9 @@ test-agent-certs:
 e2e-upgrade:
 	$(GO) test -tags e2e -count=1 -timeout 40m -v ./tests/e2e/...
 
-# The Windows agent end to end (tests/e2e/windows_test.go): run on Windows
-# from an elevated prompt; installs, upgrades and removes the
-# FreyaInventoryAgent service (CI job e2e-windows on windows-latest).
+# The Windows agent end to end (tests/e2e/windows_test.go, binary install;
+# windows_msi_test.go, the MSI, needs `wix` on PATH): run on Windows from an
+# elevated prompt; installs, upgrades and removes the FreyaInventoryAgent
+# service (CI job e2e-windows on windows-latest).
 e2e-windows:
-	$(GO) test -tags e2e -count=1 -timeout 25m -v -run TestWindowsAgent ./tests/e2e/...
+	$(GO) test -tags e2e -count=1 -timeout 45m -v -run 'TestWindows(Agent|MSI)$$' ./tests/e2e/...

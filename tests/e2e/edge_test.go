@@ -215,12 +215,15 @@ type relFile struct {
 	OS, Arch, InstallType, File, Src string
 }
 
-// bundleFiles writes the dev-signed release directory of version v.
+// bundleFiles writes the dev-signed release directory of version v: the
+// MSI packages in agent-release-msi.json, everything else in the main
+// manifest (as cmd/agent-release signs a release).
 func (e *edge) bundleFiles(t *testing.T, v string, files []relFile) {
 	t.Helper()
 	d := filepath.Join(e.bdir, v)
 	_ = os.MkdirAll(d, 0o755)
 	m := agentrelease.Manifest{Schema: 1, Version: v, CreatedAt: time.Now().UTC().Truncate(time.Second), KeyID: keyID}
+	msi := m
 	for _, f := range files {
 		data, err := os.ReadFile(f.Src)
 		if err != nil {
@@ -228,11 +231,23 @@ func (e *edge) bundleFiles(t *testing.T, v string, files []relFile) {
 		}
 		_ = os.WriteFile(filepath.Join(d, f.File), data, 0o644)
 		sum := sha256.Sum256(data)
-		m.Artifacts = append(m.Artifacts, agentrelease.Artifact{OS: f.OS, Arch: f.Arch, InstallType: f.InstallType, File: f.File, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])})
+		a := agentrelease.Artifact{OS: f.OS, Arch: f.Arch, InstallType: f.InstallType, File: f.File, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+		if f.InstallType == agentrelease.InstallMSI {
+			msi.Artifacts = append(msi.Artifacts, a)
+		} else {
+			m.Artifacts = append(m.Artifacts, a)
+		}
 	}
+	e.writeSigned(d, m, agentrelease.ManifestFile, agentrelease.SignatureFile)
+	if len(msi.Artifacts) > 0 {
+		e.writeSigned(d, msi, agentrelease.MSIManifestFile, agentrelease.MSISignatureFile)
+	}
+}
+
+func (e *edge) writeSigned(dir string, m agentrelease.Manifest, manifestName, sigName string) {
 	b := m.Encode()
-	_ = os.WriteFile(filepath.Join(d, agentrelease.ManifestFile), b, 0o644)
-	_ = os.WriteFile(filepath.Join(d, agentrelease.SignatureFile), []byte(agentrelease.EncodeSignature(ed25519.Sign(e.priv, b))), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, manifestName), b, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, sigName), []byte(agentrelease.EncodeSignature(ed25519.Sign(e.priv, b))), 0o644)
 }
 
 // corrupt damages the first stored chunk of v's artifact of installType.

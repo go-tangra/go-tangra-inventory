@@ -164,6 +164,8 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - go
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -177,9 +179,11 @@ jobs:
             sdk/go.sum
 
       - name: Version
+        id: version
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="$(git describe --tags --match 'v*' --always | sed 's/^v//')"; fi
           echo "AGENT_VERSION=${v}" >> "${GITHUB_ENV}"
+          echo "version=${v}" >> "${GITHUB_OUTPUT}"
 
       - name: Build the eight agent artifacts
         run: make agent-release AGENT_VERSION="${AGENT_VERSION}" AGENT_RELEASE_KEYS="${AGENT_RELEASE_KEYS}"
@@ -209,8 +213,113 @@ jobs:
           path: dist/agent/*
           if-no-files-found: error
 
+  # The Windows MSI packages (packaging/windows, WiX Toolset at a pinned
+  # version) of the two Windows exes built by `packages`, so the MSI holds
+  # exactly the released exe. The amd64 MSI is installed and removed on the
+  # runner as a smoke test (no properties: installed, not started; data
+  # kept on uninstall). Tags sign them into agent-release-msi.json in job
+  # `sign`. Authenticode: when the secret WINDOWS_SIGNING_CERT_PFX_BASE64
+  # (and WINDOWS_SIGNING_CERT_PASSWORD) is set, the exes inside the MSIs and
+  # the MSIs are signed with signtool; without it the MSIs are unsigned.
+  msi:
+    name: Agent MSI (Windows)
+    runs-on: windows-latest
+    needs:
+      - packages
+    env:
+      WIX_VERSION: '5.0.2'
+      AGENT_VERSION: ${{ needs.packages.outputs.version }}
+      WINDOWS_SIGNING_CERT_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX_BASE64 }}
+      WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+    steps:
+      # See e2e-windows: Linux-only fixture paths stay out of the checkout.
+      - name: allow the index to hold Linux-only paths
+        shell: bash
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-artifacts
+          path: dist/agent
+
+      - name: Install WiX ${{ env.WIX_VERSION }}
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Authenticode-sign the exes (optional)
+        if: env.WINDOWS_SIGNING_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          New-Item -ItemType Directory -Force dist/signed | Out-Null
+          foreach ($a in 'amd64', 'arm64') {
+            Copy-Item "dist/agent/inventory-agent-windows-$a.exe" "dist/signed/inventory-agent-windows-$a.exe"
+            & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:WINDOWS_SIGNING_CERT_PASSWORD "dist/signed/inventory-agent-windows-$a.exe"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          }
+          Remove-Item $pfx
+
+      - name: Build the MSIs (${{ env.AGENT_VERSION }})
+        shell: pwsh
+        run: |
+          wix --version
+          foreach ($a in 'amd64', 'arm64') {
+            $exe = "dist/agent/inventory-agent-windows-$a.exe"
+            if (Test-Path "dist/signed/inventory-agent-windows-$a.exe") { $exe = "dist/signed/inventory-agent-windows-$a.exe" }
+            ./packaging/windows/build-msi.ps1 -Exe $exe -Version $env:AGENT_VERSION -Arch $a -Out "dist/msi/inventory-agent-windows-$a.msi"
+          }
+          Get-ChildItem dist/msi
+
+      - name: Authenticode-sign the MSIs (optional)
+        if: env.WINDOWS_SIGNING_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          foreach ($a in 'amd64', 'arm64') {
+            & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:WINDOWS_SIGNING_CERT_PASSWORD "dist/msi/inventory-agent-windows-$a.msi"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          }
+          Remove-Item $pfx
+
+      - name: Install smoke test (amd64 MSI, no properties)
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path dist/msi/inventory-agent-windows-amd64.msi).Path
+          $log = Join-Path $env:RUNNER_TEMP 'install.log'
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "install failed: $($p.ExitCode)" }
+          $svc = Get-Service FreyaInventoryAgent
+          if ($svc.Status -ne 'Stopped' -or $svc.StartType -ne 'Automatic') { throw "service $($svc.Status) $($svc.StartType)" }
+          $reg = Get-ItemProperty 'HKLM:\SOFTWARE\go-tangra\inventory-agent'
+          if ($reg.InstallType -ne 'msi') { throw "InstallType $($reg.InstallType)" }
+          $data = Join-Path $env:ProgramData 'go-tangra\inventory-agent'
+          Get-Content (Join-Path $data 'msi-configure.log')
+          if (-not (Test-Path (Join-Path $data 'agent.yaml'))) { throw 'agent.yaml missing' }
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          if (Get-Service FreyaInventoryAgent -ErrorAction SilentlyContinue) { throw 'service left after uninstall' }
+          if (-not (Test-Path (Join-Path $data 'agent.yaml'))) { throw 'uninstall removed agent.yaml' }
+          Remove-Item -Recurse -Force $data
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-msi
+          path: dist/msi/*.msi
+          if-no-files-found: error
+
   # Signs the agent release of a v* tag (feature 023): writes the Ed25519-
-  # signed manifest agent-release.json(.sig) over the eight artifacts,
+  # signed manifest agent-release.json(.sig) over the eight artifacts and
+  # agent-release-msi.json(.sig) over the two MSIs (job `msi`),
   # verifies it with the compiled keyring and checks the binaries carry the
   # production keyring and no development key. The private key exists ONLY
   # as the secret AGENT_RELEASE_SIGNING_KEY of the protected GitHub
@@ -224,6 +333,7 @@ jobs:
     environment: release
     needs:
       - packages
+      - msi
     permissions:
       contents: read
     steps:
@@ -239,6 +349,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: agent-artifacts
+          path: dist/agent
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-msi
           path: dist/agent
 
       - name: Require the signing configuration
@@ -261,7 +376,7 @@ jobs:
           go build -trimpath -ldflags "-X github.com/go-tangra/go-tangra-inventory/v4/internal/agentrelease.productionKeys=${AGENT_RELEASE_KEYS}" -o "${RUNNER_TEMP}/agent-release" ./cmd/agent-release
           "${RUNNER_TEMP}/agent-release" sign -key-env AGENT_RELEASE_SIGNING_KEY -key-id "${keyid}" -version "${v}" -dir dist/agent
           unset AGENT_RELEASE_SIGNING_KEY
-          "${RUNNER_TEMP}/agent-release" verify -dir dist/agent -version "${v}"
+          "${RUNNER_TEMP}/agent-release" verify -dir dist/agent -version "${v}" -require-msi
           make release-check AGENT_VERSION="${v}" AGENT_RELEASE_KEYS="${AGENT_RELEASE_KEYS}"
 
       - name: SBOM of the agent artifacts
@@ -278,9 +393,9 @@ jobs:
           path: dist/agent/*
           if-no-files-found: error
 
-  # A v* tag attaches the signed agent release (eight artifacts, manifest,
-  # signature, SBOM) and SHA256SUMS to the tag's GitHub release (created when
-  # missing). `inventorysvc agent-release import` accepts the same files.
+  # A v* tag attaches the signed agent release (eight artifacts, two MSIs,
+  # both manifests and signatures, SBOM), New-AgentTransform.ps1 and
+  # SHA256SUMS to the tag's GitHub release (created when missing). `inventorysvc agent-release import` accepts the same files.
   release:
     name: Agent release on the GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -291,10 +406,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging/windows
+
       - uses: actions/download-artifact@v4
         with:
           name: agent-release
           path: dist
+
+      - name: Add the MSI transform script
+        run: cp packaging/windows/New-AgentTransform.ps1 dist/
 
       - name: Upload to the release
         env:
@@ -303,7 +425,7 @@ jobs:
         run: |
           cd dist && sha256sum * > SHA256SUMS && cd ..
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
-            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --notes "Inventory ${GITHUB_REF_NAME}. Signed agent release: tangra-inventory-agent .deb/.rpm and binaries for Linux amd64/arm64, Windows exes, agent-release.json + .sig; see deploy/README.md (Installing the agent)."
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --notes "Inventory ${GITHUB_REF_NAME}. Signed agent release: tangra-inventory-agent .deb/.rpm and binaries for Linux amd64/arm64, Windows exes and MSIs (New-AgentTransform.ps1 makes a site transform), agent-release.json + .sig, agent-release-msi.json + .sig; see deploy/README.md (Installing the agent)."
           gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
 
   # Package upgrade and rollback of the agent in Debian 12 and Rocky 9
@@ -334,11 +456,14 @@ jobs:
   # Docker; tests/e2e/windows_test.go): enrollment and a snapshot from the
   # Windows collectors, the SCM service and its Event Log, self-upgrade by
   # the detached helper, rollback, tampered-artifact refusal, uninstall.
+  # tests/e2e/windows_msi_test.go: the MSI built with WiX, installed with a
+  # transform from New-AgentTransform.ps1, self-upgrade by MSI, rollback,
+  # uninstall keeping the data, reinstall, PURGE=1.
   e2e-windows:
     name: Agent e2e (Windows service)
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     needs:
       - go
     steps:
@@ -363,8 +488,16 @@ jobs:
             go.sum
             sdk/go.sum
 
+      - name: Install WiX 5.0.2
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
       - name: make e2e-windows
         shell: bash
+        env:
+          E2E_REQUIRE_MSI: '1'
         run: make e2e-windows
 
   docker:
