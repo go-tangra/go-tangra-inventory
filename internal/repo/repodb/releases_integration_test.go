@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -170,3 +171,78 @@ func TestReleasesTwoReplicasAndLargeArtifact(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("disk read error") }
+
+// TestReleasesMSIManifest: 0014 lets artifacts carry install type msi, and
+// a release with its MSI manifest round-trips: the MSI is served with the
+// MSI manifest, the other platforms with the main one.
+func TestReleasesMSIManifest(t *testing.T) {
+	adminDSN, appDSN := startDB(t)
+	ctx := context.Background()
+	if err := store.Migrate(ctx, adminDSN); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	keys := agentrelease.Keyring{"it-key": pub}
+	bin := agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "binary"}
+	msi := agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "msi"}
+	dir := t.TempDir()
+	d := writeBundle(t, dir, "4.5.0", priv, map[agentrelease.Platform]int{bin: 1000})
+	data := make([]byte, 3000)
+	_, _ = rand.Read(data)
+	_ = os.WriteFile(filepath.Join(d, "inventory-agent-windows-amd64.msi"), data, 0o644)
+	sum := sha256.Sum256(data)
+	m := agentrelease.Manifest{Schema: 1, Version: "4.5.0", CreatedAt: time.Now().UTC().Truncate(time.Second), KeyID: "it-key",
+		Artifacts: []agentrelease.Artifact{{OS: "windows", Arch: "amd64", InstallType: "msi", File: "inventory-agent-windows-amd64.msi", Size: 3000, SHA256: hex.EncodeToString(sum[:])}}}
+	b := m.Encode()
+	_ = os.WriteFile(filepath.Join(d, agentrelease.MSIManifestFile), b, 0o644)
+	_ = os.WriteFile(filepath.Join(d, agentrelease.MSISignatureFile), []byte(agentrelease.EncodeSignature(ed25519.Sign(priv, b))), 0o644)
+
+	st, err := store.Open(ctx, appDSN, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db := repodb.New(st)
+	svc := releases.New(db, keys, nopAudit{}, slog.New(slog.DiscardHandler), releases.Config{BundleDir: dir, KeepVersions: 5, ChunkBytes: 1 << 20})
+	if n := svc.SeedBundles(ctx); n != 1 {
+		t.Fatalf("seeded %d", n)
+	}
+	rel, err := db.GetAgentRelease(ctx, "4.5.0")
+	if err != nil || !bytes.Equal(rel.MSIManifest, b) || len(rel.MSISignature) != 64 || len(rel.Artifacts) != 2 {
+		t.Fatalf("release = %+v, %v", rel, err)
+	}
+	s, err := svc.OpenArtifact(ctx, "4.5.0", msi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Verify(s.Header().Manifest, s.Header().Signature, s.Header().KeyID); err != nil || !bytes.Equal(s.Header().Manifest, b) {
+		t.Fatalf("msi header: %v", err)
+	}
+	s, _ = svc.OpenArtifact(ctx, "4.5.0", bin)
+	if !bytes.Equal(s.Header().Manifest, rel.Manifest) {
+		t.Fatal("binary header must be the main manifest")
+	}
+	rels, err := db.ListAgentReleases(ctx)
+	if err != nil || len(rels) != 1 || !bytes.Equal(rels[0].MSIManifest, b) {
+		t.Fatalf("list = %v", err)
+	}
+	// The install type checks were replaced, not added next to the old ones.
+	admin, err := sql.Open("pgx", adminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	for _, tbl := range []string{"inventory_agents", "inventory_agent_artifacts"} {
+		var n int
+		if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_constraint WHERE conrelid = $1::regclass AND contype = 'c'
+			AND pg_get_constraintdef(oid) LIKE '%install_type%'`, tbl).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d install_type checks (%v)", tbl, n, err)
+		}
+	}
+	// A release without MSI packages stores NULL.
+	writeBundle(t, dir, "4.4.0", priv, map[agentrelease.Platform]int{bin: 10})
+	svc.SeedBundles(ctx)
+	if rel, err := db.GetAgentRelease(ctx, "4.4.0"); err != nil || rel.MSIManifest != nil {
+		t.Fatalf("4.4.0 = %v %v", rel.MSIManifest, err)
+	}
+}

@@ -425,7 +425,7 @@ export interface AgentFleetEntry extends ConnectedAgent {
   tenant_id?: string
   os?: '' | 'linux' | 'windows'
   arch?: '' | 'amd64' | 'arm64'
-  install_type?: '' | 'deb' | 'rpm' | 'binary'
+  install_type?: '' | 'deb' | 'rpm' | 'binary' | 'msi'
   // Absent on the legacy connected-only listing (every entry is online there).
   online?: boolean
   last_seen?: string

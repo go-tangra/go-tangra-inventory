@@ -6568,7 +6568,7 @@ type AgentPlatform struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Os            string                 `protobuf:"bytes,1,opt,name=os,proto3" json:"os,omitempty"`                                      // linux | windows
 	Arch          string                 `protobuf:"bytes,2,opt,name=arch,proto3" json:"arch,omitempty"`                                  // amd64 | arm64
-	InstallType   string                 `protobuf:"bytes,3,opt,name=install_type,json=installType,proto3" json:"install_type,omitempty"` // deb | rpm | binary
+	InstallType   string                 `protobuf:"bytes,3,opt,name=install_type,json=installType,proto3" json:"install_type,omitempty"` // deb | rpm | binary | msi
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

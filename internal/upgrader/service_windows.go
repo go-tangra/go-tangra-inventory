@@ -4,12 +4,16 @@ package upgrader
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
@@ -29,13 +33,16 @@ type SCM interface {
 }
 
 // Windows is the Windows installer: the verified staged helper runs
-// detached, stops the service through the SCM, swaps the executable and
-// starts the service again.
+// detached and either (binary installs) stops the service through the SCM,
+// swaps the executable and starts the service again, or (MSI installs)
+// runs msiexec on the staged MSI, whose MajorUpgrade replaces the installed
+// package and whose configure action starts the service.
 type Windows struct {
 	SCM        SCM
 	Start      func(cmd *exec.Cmd) error
 	Swap       func(string, string) (string, error)
 	Restore    func(string, string) error
+	Run        Runner // runs msiexec
 	ConfigPath string // agent config handed to the helper ("" = defaults)
 }
 
@@ -43,12 +50,12 @@ var _ selfupdate.Installer = (*Windows)(nil)
 
 // NewInstaller returns the installer of this platform.
 func NewInstaller(_ Runner, configPath string) selfupdate.Installer {
-	return &Windows{SCM: serviceControl{name: WindowsService}, Start: startDetached, Swap: swapBinary, Restore: restoreBinary, ConfigPath: configPath}
+	return &Windows{SCM: serviceControl{name: WindowsService}, Start: startDetached, Swap: swapBinary, Restore: restoreBinary, Run: quietRunner{}, ConfigPath: configPath}
 }
 
-// Supported: Windows agents are binary installs.
+// Supported: Windows agents are binary or MSI installs.
 func (w *Windows) Supported(installType string) error {
-	if installType != agentrelease.InstallBinary {
+	if installType != agentrelease.InstallBinary && installType != agentrelease.InstallMSI {
 		return fmt.Errorf("%w: install type %q on Windows", ErrUnsupported, installType)
 	}
 	return nil
@@ -76,9 +83,65 @@ func (w *Windows) StartHelper(_ context.Context, helper, stateFile, _ string) er
 	return w.Start(helperCommand(helper, stateFile, w.ConfigPath))
 }
 
-// InstallPackage: there are no packages on Windows.
-func (w *Windows) InstallPackage(context.Context, string, string, bool) error {
-	return fmt.Errorf("%w: packages on Windows", ErrUnsupported)
+// InstallPackage installs a staged MSI silently with msiexec (the upgrade,
+// or the rollback to the previous version's MSI: the package allows
+// downgrades, the agent decides whether one is allowed). msiexec stops and
+// replaces the service; the package's configure action starts it again.
+// A failed msiexec has already rolled its own transaction back.
+func (w *Windows) InstallPackage(ctx context.Context, installType, artifact string, _ bool) error {
+	if installType != agentrelease.InstallMSI {
+		return fmt.Errorf("%w: %s packages on Windows", ErrUnsupported, installType)
+	}
+	out, err := w.Run.Run(ctx, nil, msiexec(), msiInstallArgs(artifact)...)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &exit):
+		if rerr := msiResult(exit.ExitCode()); rerr != nil {
+			return fmt.Errorf("upgrader: %w: %s", rerr, clip(out))
+		}
+		return nil
+	}
+	return fmt.Errorf("upgrader: msiexec: %w", err)
+}
+
+// quietRunner runs a command without stdio pipes: msiexec writes nothing
+// (its verbose log goes to a file) and capturing its output kept the helper
+// waiting on a pipe handle that outlived msiexec.
+type quietRunner struct{}
+
+func (quietRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- msiexec with a staged, verified package
+	cmd.Env = append(os.Environ(), env...)
+	return nil, cmd.Run()
+}
+
+func msiexec() string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return filepath.Join(root, "System32", "msiexec.exe")
+}
+
+// msiInstalled reports whether the MSI package registered exe's folder as
+// its install directory (HKLM, 64-bit view on amd64 and arm64).
+func msiInstalled(exe string) bool {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, MSIRegistryKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	typ, _, err := k.GetStringValue(MSIInstallType)
+	if err != nil {
+		return false
+	}
+	dir, _, err := k.GetStringValue(MSIInstallDir)
+	if err != nil {
+		return false
+	}
+	return msiOwns(typ, dir, exe)
 }
 
 // SwapBinary stops the service and swaps the executable (the service is

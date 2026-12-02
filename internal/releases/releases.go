@@ -167,23 +167,7 @@ func (s *Service) verifyDir(dir, source string) (store.AgentRelease, error) {
 	if !st.IsDir() {
 		return rel, fmt.Errorf("releases: %s is not a directory", dir)
 	}
-	mp, _, err := regularFile(dir, agentrelease.ManifestFile, agentrelease.MaxManifestBytes)
-	if err != nil {
-		return rel, err
-	}
-	sp, _, err := regularFile(dir, agentrelease.SignatureFile, 1024)
-	if err != nil {
-		return rel, err
-	}
-	manifest, err := os.ReadFile(mp) // #nosec G304 -- regular file inside the release directory
-	if err != nil {
-		return rel, err
-	}
-	sigRaw, err := os.ReadFile(sp) // #nosec G304 -- regular file inside the release directory
-	if err != nil {
-		return rel, err
-	}
-	sig, err := agentrelease.DecodeSignature(sigRaw)
+	manifest, sig, err := readSigned(dir, agentrelease.ManifestFile, agentrelease.SignatureFile)
 	if err != nil {
 		return rel, err
 	}
@@ -201,20 +185,99 @@ func (s *Service) verifyDir(dir, source string) (store.AgentRelease, error) {
 		return rel, fmt.Errorf("releases: bundle %s holds version %s", filepath.Base(dir), m.Version)
 	}
 	for _, a := range m.Artifacts {
-		p, fi, err := regularFile(dir, a.File, agentrelease.MaxArtifactSize)
-		if err != nil {
-			return rel, err
+		if a.InstallType == agentrelease.InstallMSI {
+			return rel, fmt.Errorf("releases: %s lists an msi artifact (msi packages belong in %s)", agentrelease.ManifestFile, agentrelease.MSIManifestFile)
 		}
-		if fi.Size() != a.Size {
-			return rel, fmt.Errorf("%s: %w", a.File, agentrelease.ErrSize)
-		}
-		if err := verifyFile(p, a); err != nil {
-			return rel, fmt.Errorf("%s: %w", a.File, err)
-		}
-		rel.Artifacts = append(rel.Artifacts, store.AgentArtifact{Version: m.Version, OS: a.OS, Arch: a.Arch, InstallType: a.InstallType,
-			File: a.File, Size: a.Size, SHA256: a.SHA256})
+	}
+	if rel.Artifacts, err = artifacts(dir, m); err != nil {
+		return rel, err
+	}
+	if err := s.verifyMSI(dir, &rel); err != nil {
+		return rel, err
 	}
 	return rel, nil
+}
+
+// verifyMSI adds the optional MSI manifest of the release (agent-release-
+// msi.json + .sig): signed by a trusted key over the same version, listing
+// only msi artifacts, each verified like the others. A release without
+// one has no MSI packages; one without the other is refused.
+func (s *Service) verifyMSI(dir string, rel *store.AgentRelease) error {
+	_, errM := os.Lstat(filepath.Join(dir, agentrelease.MSIManifestFile))
+	_, errS := os.Lstat(filepath.Join(dir, agentrelease.MSISignatureFile))
+	if errors.Is(errM, fs.ErrNotExist) && errors.Is(errS, fs.ErrNotExist) {
+		return nil
+	}
+	manifest, sig, err := readSigned(dir, agentrelease.MSIManifestFile, agentrelease.MSISignatureFile)
+	if err != nil {
+		return err
+	}
+	m, err := agentrelease.ParseManifest(manifest)
+	if err != nil {
+		return fmt.Errorf("%s: %w", agentrelease.MSIManifestFile, err)
+	}
+	if _, err := s.keys.Verify(manifest, sig, m.KeyID); err != nil {
+		return fmt.Errorf("%s: %w", agentrelease.MSIManifestFile, err)
+	}
+	if m.Version != rel.Version {
+		return fmt.Errorf("releases: %s holds version %s, the release %s", agentrelease.MSIManifestFile, m.Version, rel.Version)
+	}
+	for _, a := range m.Artifacts {
+		if a.InstallType != agentrelease.InstallMSI {
+			return fmt.Errorf("releases: %s lists a %s artifact", agentrelease.MSIManifestFile, a.InstallType)
+		}
+	}
+	arts, err := artifacts(dir, m)
+	if err != nil {
+		return err
+	}
+	rel.MSIManifest, rel.MSISignature, rel.Artifacts = manifest, sig, append(rel.Artifacts, arts...)
+	return nil
+}
+
+// readSigned reads a manifest and its detached signature from dir.
+func readSigned(dir, manifestName, sigName string) ([]byte, []byte, error) {
+	mp, _, err := regularFile(dir, manifestName, agentrelease.MaxManifestBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	sp, _, err := regularFile(dir, sigName, 1024)
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := os.ReadFile(mp) // #nosec G304 -- regular file inside the release directory
+	if err != nil {
+		return nil, nil, err
+	}
+	sigRaw, err := os.ReadFile(sp) // #nosec G304 -- regular file inside the release directory
+	if err != nil {
+		return nil, nil, err
+	}
+	sig, err := agentrelease.DecodeSignature(sigRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return manifest, sig, nil
+}
+
+// artifacts verifies the files of m in dir.
+func artifacts(dir string, m agentrelease.Manifest) ([]store.AgentArtifact, error) {
+	var out []store.AgentArtifact
+	for _, a := range m.Artifacts {
+		p, fi, err := regularFile(dir, a.File, agentrelease.MaxArtifactSize)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Size() != a.Size {
+			return nil, fmt.Errorf("%s: %w", a.File, agentrelease.ErrSize)
+		}
+		if err := verifyFile(p, a); err != nil {
+			return nil, fmt.Errorf("%s: %w", a.File, err)
+		}
+		out = append(out, store.AgentArtifact{Version: m.Version, OS: a.OS, Arch: a.Arch, InstallType: a.InstallType,
+			File: a.File, Size: a.Size, SHA256: a.SHA256})
+	}
+	return out, nil
 }
 
 func verifyFile(path string, a agentrelease.Artifact) error {
@@ -378,7 +441,15 @@ func (s *Service) OpenArtifact(ctx context.Context, version string, p agentrelea
 	}
 	for _, a := range rel.Artifacts {
 		if a.OS == p.OS && a.Arch == p.Arch && a.InstallType == p.InstallType && a.Complete {
-			return &Stream{svc: s, header: Header{Manifest: rel.Manifest, Signature: rel.Signature, KeyID: rel.KeyID, Artifact: a}}, nil
+			h := Header{Manifest: rel.Manifest, Signature: rel.Signature, KeyID: rel.KeyID, Artifact: a}
+			if a.InstallType == agentrelease.InstallMSI {
+				// The MSI's entry is in the MSI manifest (same key).
+				if len(rel.MSIManifest) == 0 {
+					break
+				}
+				h.Manifest, h.Signature = rel.MSIManifest, rel.MSISignature
+			}
+			return &Stream{svc: s, header: h}, nil
 		}
 	}
 	return nil, fmt.Errorf("releases: %s has no artifact for %s: %w", version, p, repo.ErrNotFound)

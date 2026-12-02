@@ -20,13 +20,24 @@ type fakeSCM struct {
 func (f *fakeSCM) Stop(context.Context) error { f.calls = append(f.calls, "stop"); return f.stopErr }
 func (f *fakeSCM) Start() error               { f.calls = append(f.calls, "start"); return nil }
 
+type fakeRun struct {
+	name string
+	args []string
+	err  error
+}
+
+func (f *fakeRun) Run(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	f.name, f.args = name, args
+	return nil, f.err
+}
+
 func TestWindowsInstaller(t *testing.T) {
 	scm := &fakeSCM{}
 	var started *exec.Cmd
 	w := &Windows{SCM: scm, Start: func(c *exec.Cmd) error { started = c; return nil },
 		Swap:    func(n, t string) (string, error) { scm.calls = append(scm.calls, "swap"); return t + ".prev", nil },
 		Restore: func(p, t string) error { scm.calls = append(scm.calls, "restore"); return nil }}
-	if w.Supported("binary") != nil || w.Supported("deb") == nil {
+	if w.Supported("binary") != nil || w.Supported("msi") != nil || w.Supported("deb") == nil {
 		t.Fatal("supported")
 	}
 	if err := w.StartHelper(context.Background(), `C:\stage\helper.exe`, `C:\stage\state.json`, "r"); err != nil {
@@ -50,6 +61,18 @@ func TestWindowsInstaller(t *testing.T) {
 	}
 	if w.InstallPackage(context.Background(), "deb", "x", false) == nil {
 		t.Fatal("packages on Windows")
+	}
+	run := &fakeRun{}
+	w.Run = run
+	if err := w.InstallPackage(context.Background(), "msi", `C:\stage\4.5.0\agent.msi`, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(run.name, `\System32\msiexec.exe`) || strings.Join(run.args, " ") != `/i C:\stage\4.5.0\agent.msi /qn /norestart /l*v C:\stage\4.5.0\agent.msiexec.log` {
+		t.Fatalf("msiexec = %s %v", run.name, run.args)
+	}
+	run.err = errors.New("not started")
+	if w.InstallPackage(context.Background(), "msi", "x.msi", false) == nil {
+		t.Fatal("msiexec error swallowed")
 	}
 	scm.stopErr = errors.New("access denied")
 	if _, err := w.SwapBinary(context.Background(), "n", "t"); err == nil {

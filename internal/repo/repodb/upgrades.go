@@ -74,8 +74,9 @@ func (d *DB) ImportAgentRelease(ctx context.Context, rel store.AgentRelease, ope
 		if importedAt.IsZero() {
 			importedAt = time.Now().UTC()
 		}
-		if _, e := tx.Exec(ctx, `INSERT INTO inventory_agent_releases (version, manifest, signature, key_id, manifest_sha256, source, imported_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)`, rel.Version, rel.Manifest, rel.Signature, rel.KeyID, rel.ManifestSHA256, rel.Source, importedAt); e != nil {
+		if _, e := tx.Exec(ctx, `INSERT INTO inventory_agent_releases (version, manifest, signature, key_id, manifest_sha256, source, imported_at, msi_manifest, msi_signature)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, rel.Version, rel.Manifest, rel.Signature, rel.KeyID, rel.ManifestSHA256, rel.Source, importedAt,
+			nilIfEmpty(rel.MSIManifest), nilIfEmpty(rel.MSISignature)); e != nil {
 			return mapErr(e)
 		}
 		for _, a := range rel.Artifacts {
@@ -124,12 +125,20 @@ func importArtifact(ctx context.Context, tx pgx.Tx, a store.AgentArtifact, open 
 	return err
 }
 
-const releaseCols = `version, manifest, signature, key_id, manifest_sha256, source, imported_at`
+const releaseCols = `version, manifest, signature, key_id, manifest_sha256, source, imported_at, msi_manifest, msi_signature`
 
 func scanRelease(sc scanner) (store.AgentRelease, error) {
 	var r store.AgentRelease
-	err := sc.Scan(&r.Version, &r.Manifest, &r.Signature, &r.KeyID, &r.ManifestSHA256, &r.Source, &r.ImportedAt)
+	err := sc.Scan(&r.Version, &r.Manifest, &r.Signature, &r.KeyID, &r.ManifestSHA256, &r.Source, &r.ImportedAt, &r.MSIManifest, &r.MSISignature)
 	return r, err
+}
+
+// nilIfEmpty stores a missing MSI manifest as NULL.
+func nilIfEmpty(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
 }
 
 func loadArtifacts(ctx context.Context, tx pgx.Tx, versions map[string]*store.AgentRelease) error {

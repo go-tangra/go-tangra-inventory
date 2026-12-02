@@ -246,12 +246,12 @@ func TestPlatformSelection(t *testing.T) {
 	if _, err := m.Artifact(Platform{OS: "windows", Arch: "amd64", InstallType: "binary"}); !errors.Is(err, ErrPlatform) {
 		t.Fatalf("missing entry: %v", err)
 	}
-	for _, p := range []Platform{{"linux", "amd64", "deb"}, {"windows", "arm64", "binary"}} {
+	for _, p := range []Platform{{"linux", "amd64", "deb"}, {"windows", "arm64", "binary"}, {"windows", "amd64", "msi"}} {
 		if !p.Valid() {
 			t.Errorf("%+v must be valid", p)
 		}
 	}
-	for _, p := range []Platform{{}, {"linux", "amd64", "snap"}, {"windows", "amd64", "deb"}, {"darwin", "arm64", "binary"}, {"linux", "386", "binary"}} {
+	for _, p := range []Platform{{}, {"linux", "amd64", "snap"}, {"windows", "amd64", "deb"}, {"linux", "amd64", "msi"}, {"darwin", "arm64", "binary"}, {"linux", "386", "binary"}} {
 		if p.Valid() {
 			t.Errorf("%+v must be invalid", p)
 		}

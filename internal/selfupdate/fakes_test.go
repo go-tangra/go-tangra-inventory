@@ -306,6 +306,7 @@ type release struct {
 var allPlatforms = []agentrelease.Platform{
 	{OS: "linux", Arch: "amd64", InstallType: "deb"}, {OS: "linux", Arch: "amd64", InstallType: "rpm"},
 	{OS: "linux", Arch: "amd64", InstallType: "binary"}, {OS: "windows", Arch: "amd64", InstallType: "binary"},
+	{OS: "windows", Arch: "amd64", InstallType: "msi"},
 }
 
 func makeRelease(t testing.TB, priv ed25519.PrivateKey, keyID, version string, mutate func(*agentrelease.Manifest)) release {
@@ -576,4 +577,5 @@ var (
 	rpmP = agentrelease.Platform{OS: "linux", Arch: "amd64", InstallType: "rpm"}
 	binP = agentrelease.Platform{OS: "linux", Arch: "amd64", InstallType: "binary"}
 	winP = agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "binary"}
+	msiP = agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "msi"}
 )

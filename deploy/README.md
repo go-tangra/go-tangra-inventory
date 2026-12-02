@@ -87,6 +87,101 @@ stored credential `/var/lib/inventory-agent/credential` exists, so an
 unconfigured install stays idle instead of restarting in a loop. Upgrades
 restart a running agent; `apt purge` also removes the credential and state.
 
+### Installing the agent on Windows (MSI)
+
+Every `v*` release carries `inventory-agent-windows-amd64.msi` and
+`inventory-agent-windows-arm64.msi` (WiX, built from the released exes; not
+Authenticode-signed yet: Windows SmartScreen may warn when one is opened by
+hand, silent installs are unaffected) and `New-AgentTransform.ps1`. The MSI
+installs `%ProgramFiles%\go-tangra\inventory-agent\inventory-agent.exe` and
+the service `FreyaInventoryAgent` (LocalSystem, automatic, restarted after a
+crash) running `-daemon -config %ProgramData%\go-tangra\inventory-agent\agent.yaml`.
+The agent's data lives in `%ProgramData%\go-tangra\inventory-agent`
+(SYSTEM and Administrators only): `agent.yaml`, `enrollment.token` or
+`auto-enroll.key`, `ca.pem`, `credential`, `state.json`, `upgrade\` and
+`msi-configure.log`. These files are not part of the MSI: an upgrade never
+replaces them and an uninstall leaves them.
+
+| MSI property | agent.yaml / file | |
+|---|---|---|
+| `INGEST` | `ingest_endpoint` | `host:port` of the ingest edge |
+| `AUTO_ENROLL_KEY_ID` + `AUTO_ENROLL_KEY` | `auto_enroll`, `auto-enroll.key` | tenant enrollment key (recommended for fleets); the secret is a hidden property |
+| `ENROLLMENT_TOKEN` | `token_file` → `enrollment.token` | single-use token: one host; hidden property |
+| `CA_PEM_BASE64` or `CA_FILE` | `ca_file` → `ca.pem` | base64 of a PEM CA bundle, or the path of one on the host (copied) |
+| `SERVER_NAME` | `server_name` | name to verify in the ingest certificate |
+| `PURGE=1` | | uninstall only: also remove the data directory |
+
+On install and upgrade the package runs `inventory-agent msi-configure` (as
+SYSTEM, its command line hidden from the MSI log): it creates the data
+directory and a default `agent.yaml` if missing, writes the given
+properties (only those; your other edits stay), and starts the service once
+the agent has an ingest endpoint and a credential, token or key. **Without
+properties the install succeeds and the service stays stopped** until
+configured (edit `agent.yaml`, add the token or key, `Start-Service
+FreyaInventoryAgent`). An invalid property (e.g. `INGEST` without a port, a
+CA that is not PEM) **fails the install** (exit 1603); the reason is in
+`msi-configure.log`.
+
+**Fleet deployment with a transform.** Make a site transform once, on any
+Windows machine (Windows Installer COM API, no other tools):
+
+```powershell
+.\New-AgentTransform.ps1 -Msi .\inventory-agent-windows-amd64.msi -Ingest portal.example.org:9977 `
+    -AutoEnrollKeyId ak_0123456789abcdef01234567 -AutoEnrollKey (Get-Content .\site-key.txt) `
+    -CaFile .\ingest-ca.pem -Out .\site.mst            # -CaPath C:\certs\ca.pem: a CA already on the hosts
+msiexec /i inventory-agent-windows-amd64.msi TRANSFORMS=site.mst /qn /l*v agent-install.log
+```
+
+- **GPO**: Computer Configuration > Software Settings > Software
+  installation > New package (UNC path to the MSI) > Advanced >
+  Modifications > add `site.mst`. Use one MSI + transform per architecture.
+- **Intune**: a Line-of-business app takes no transform; package the MSI,
+  the MST and an install command (`msiexec /i inventory-agent-windows-amd64.msi
+  TRANSFORMS=site.mst /qn`) as a Win32 app (`.intunewin`); detection rule:
+  registry `HKLM\SOFTWARE\go-tangra\inventory-agent`, value `InstallType`
+  equals `msi` (present for any installed version, so self-upgrades do not
+  trigger a reinstall).
+- **SCCM/ConfigMgr**: an MSI deployment type with the program
+  `msiexec /i inventory-agent-windows-amd64.msi TRANSFORMS=site.mst /qn`.
+- One host by hand: `msiexec /i inventory-agent-windows-amd64.msi INGEST=portal.example.org:9977 ENROLLMENT_TOKEN=<token> /qn`.
+
+**The transform holds a secret in clear text** (key or token) — anyone who
+can read the MST can enroll agents with it. Enrollment tokens are
+**single-use** and expire after `enroll.token_ttl_seconds` (default one
+hour): a token transform enrolls exactly one host. For a fleet use an
+**auto-enrollment key** (see below) restricted to the site's networks, with
+an expiry and an enrollment limit, and disable or rotate it after the
+rollout. The secret only matters until a host has its credential; agents
+that are already enrolled ignore it. Keep the MST on a share only the
+deployment system (computer accounts) can read. The properties are marked
+hidden, so a verbose MSI log does not contain them.
+
+**Upgrades.** The MSI's UpgradeCode is fixed and every version replaces the
+installed one (MajorUpgrade, downgrades allowed); the configuration and
+credential stay. Enrolled MSI agents report install type `msi` and upgrade
+themselves (see "Agent self-upgrade"): no transform is needed for upgrades
+or reinstalls — deploy a newer MSI by GPO/Intune/SCCM, or let the platform
+upgrade the agents. A host that runs the agent as a binary install
+(`-service install`) must remove that service first (`inventory-agent
+-service uninstall`; its config is elsewhere) before installing the MSI.
+
+**Uninstall.** Programs and Features, or `msiexec /x
+inventory-agent-windows-amd64.msi /qn` (or `/x {product code}`): removes
+the program, the service and its registration and keeps
+`%ProgramData%\go-tangra\inventory-agent` (reinstalling picks up the same
+identity). `msiexec /x inventory-agent-windows-amd64.msi PURGE=1 /qn` also
+deletes the data directory, credential included (the agent's record stays
+in the console until you delete it there).
+
+**Building it.** `packaging/windows/build-msi.ps1 -Exe <exe> -Version <x.y.z>
+-Arch amd64|arm64 -Out <msi>` with WiX Toolset 5.0.2 (`dotnet tool install
+--global wix --version 5.0.2`); CI job `msi` builds both on windows-latest and
+installs the amd64 one as a smoke test. The MSI ProductVersion is
+`MAJOR.MINOR.PATCH` of the release (pre-release suffixes are dropped).
+Authenticode signing is prepared in CI: set the repository secrets
+`WINDOWS_SIGNING_CERT_PFX_BASE64` and `WINDOWS_SIGNING_CERT_PASSWORD` and
+the exes inside the MSIs and the MSIs are signed with `signtool`.
+
 ### Automatic enrollment (without a token)
 
 A tenant can let agents enroll without a single-use token (feature 029), e.g.
@@ -231,8 +326,20 @@ knobs:
   deb/rpm installs keep the package database right (`dpkg -i
   --force-confold`, `rpm -U [--oldpackage]`); other installs swap the binary.
   Without systemd the request fails `unsupported_install`.
-- **Windows**: the service `FreyaInventoryAgent`; the binary is swapped in place
-  and the service restarted by a detached helper.
+- **Windows**: the service `FreyaInventoryAgent`, upgraded by a detached
+  helper (a staged copy of the agent). **MSI installs** (install type `msi`:
+  the MSI registered the running exe under
+  `HKLM\SOFTWARE\go-tangra\inventory-agent`) download the release's MSI —
+  listed in the separately signed `agent-release-msi.json`, verified like
+  every artifact — and the helper runs `msiexec /i <msi> /qn /norestart`
+  (log `<staging>\<version>\*.msiexec.log`): the MajorUpgrade replaces the
+  package, the configuration stays, the package starts the service. A failed
+  msiexec has already rolled its own transaction back; when the new version
+  fails or does not confirm in time the helper reinstalls the previous
+  version's MSI, which the agent downloaded into staging before starting
+  (`rolled_back`; if that fails too, the previous exe is put back:
+  `package_db_mismatch`, reinstall the MSI). Other Windows installs swap the
+  binary in place and restart the service.
 - **One manual install** of 4.4.0 per host. Older agents show
   `manual_upgrade_required` in the fleet view.
 - Staging: `/var/lib/inventory-agent/upgrade` (0700, root; Windows:
@@ -253,6 +360,12 @@ and the audit trail: `signature_invalid`, `unknown_key`, `checksum_mismatch`,
 `disk_full`, `download_failed`, `install_failed`, `start_timeout`,
 `unsupported_install`, `busy`, `package_db_mismatch` (rolled back by binary
 restore; reinstall the package), `expired`.
+
+Releases list the MSIs in a second manifest, `agent-release-msi.json` +
+`.sig` (same key and version): agents released before MSI support refuse a
+main manifest that names a platform they do not know, so the main
+`agent-release.json` keeps the eight deb/rpm/binary artifacts. `agent-release
+verify -require-msi` and the server's import check both.
 
 Server side (`agent_releases` in `container.yaml`):
 

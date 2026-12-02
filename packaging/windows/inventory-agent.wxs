@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSI package of the go-tangra inventory agent (WiX Toolset v5, built by
+  build-msi.ps1; see deploy/README.md "Installing the agent on Windows").
+
+  - Installs inventory-agent.exe to %ProgramFiles%\go-tangra\inventory-agent
+    and the service FreyaInventoryAgent (LocalSystem, automatic start) that
+    runs `-daemon -config %ProgramData%\go-tangra\inventory-agent\agent.yaml`.
+  - The agent's data (agent.yaml, enrollment token or auto-enrollment key,
+    CA, credential, state, upgrade staging) lives in
+    %ProgramData%\go-tangra\inventory-agent and is NOT part of the package:
+    the custom action `msi-configure` (the installed agent) creates it,
+    writes the public properties below into it and starts the service when
+    the agent can enroll or already has a credential. Upgrades keep it,
+    uninstall leaves it unless PURGE=1.
+  - Public properties (all optional; usually set by a transform made with
+    New-AgentTransform.ps1): INGEST (host:port), ENROLLMENT_TOKEN (hidden),
+    AUTO_ENROLL_KEY_ID + AUTO_ENROLL_KEY (hidden), CA_FILE (PEM path on the
+    host) or CA_PEM_BASE64 (base64 of a PEM bundle), SERVER_NAME, PURGE=1
+    (uninstall only: remove the data directory).
+  - MajorUpgrade with a fixed UpgradeCode: any version replaces the
+    installed one (downgrades too: the agent's self-upgrade decides whether
+    a downgrade is allowed and rolls back by installing the previous MSI).
+  - HKLM\SOFTWARE\go-tangra\inventory-agent (InstallType=msi, InstallDir)
+    tells the agent it is an MSI install, so it self-upgrades with the next
+    MSI instead of swapping its executable.
+
+  The UpgradeCode must never change.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="go-tangra Inventory Agent"
+           Manufacturer="go-tangra"
+           Version="$(var.Version)"
+           UpgradeCode="D862A563-1B5B-4B8F-9EC3-3922C8C6C996"
+           Scope="perMachine"
+           Compressed="yes"
+           Language="1033">
+    <SummaryInformation Description="go-tangra inventory endpoint agent" Manufacturer="go-tangra" />
+
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="INGEST" Secure="yes" />
+    <Property Id="ENROLLMENT_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="AUTO_ENROLL_KEY_ID" Secure="yes" />
+    <Property Id="AUTO_ENROLL_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="CA_PEM_BASE64" Secure="yes" />
+    <Property Id="SERVER_NAME" Secure="yes" />
+    <Property Id="PURGE" Secure="yes" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/go-tangra/go-tangra-inventory" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="TangraFolder" Name="go-tangra">
+        <Directory Id="INSTALLFOLDER" Name="inventory-agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="Inventory agent" Level="1">
+      <Component Id="AgentExe" Directory="INSTALLFOLDER">
+        <File Id="AgentExe" Source="$(var.AgentExe)" Name="inventory-agent.exe" KeyPath="yes" />
+        <ServiceInstall Id="AgentService"
+                        Name="FreyaInventoryAgent"
+                        DisplayName="Freya Inventory Agent"
+                        Description="Collects endpoint inventory and submits it to the Freya inventory service."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Arguments="-daemon -config &quot;[CommonAppDataFolder]go-tangra\inventory-agent\agent.yaml&quot;"
+                        Vital="yes" />
+        <!-- Started by msi-configure once the agent is configured. -->
+        <ServiceControl Id="AgentServiceControl" Name="FreyaInventoryAgent" Stop="both" Remove="uninstall" Wait="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\go-tangra\inventory-agent">
+          <RegistryValue Name="InstallType" Type="string" Value="msi" />
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="Version" Type="string" Value="$(var.Version)" />
+        </RegistryKey>
+        <!-- Event Log source of the service (the agent logs through it). -->
+        <RegistryKey Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\FreyaInventoryAgent">
+          <RegistryValue Name="EventMessageFile" Type="expandable" Value="%SystemRoot%\System32\EventCreate.exe" />
+          <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
+          <RegistryValue Name="CustomSource" Type="integer" Value="1" />
+        </RegistryKey>
+      </Component>
+    </Feature>
+
+    <!--
+      Writes the properties into %ProgramData%\go-tangra\inventory-agent and
+      starts the service (SYSTEM, after the service is installed). Its
+      command line carries the secrets: HideTarget keeps it out of the log.
+      An invalid value fails the install (see msi-configure.log there).
+    -->
+    <CustomAction Id="ConfigureAgent"
+                  FileRef="AgentExe"
+                  ExeCommand="msi-configure -ingest &quot;[INGEST]&quot; -token &quot;[ENROLLMENT_TOKEN]&quot; -key-id &quot;[AUTO_ENROLL_KEY_ID]&quot; -key &quot;[AUTO_ENROLL_KEY]&quot; -ca-file &quot;[CA_FILE]&quot; -ca-pem &quot;[CA_PEM_BASE64]&quot; -server-name &quot;[SERVER_NAME]&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  HideTarget="yes" />
+    <!-- Uninstall with PURGE=1 (never during an upgrade): remove the data. -->
+    <CustomAction Id="PurgeAgentData"
+                  FileRef="AgentExe"
+                  ExeCommand="msi-configure -purge"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureAgent" After="InstallServices" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="PurgeAgentData" Before="RemoveFiles" Condition="(REMOVE~=&quot;ALL&quot;) AND (PURGE=&quot;1&quot;) AND (NOT UPGRADINGPRODUCTCODE)" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

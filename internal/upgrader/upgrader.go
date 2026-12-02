@@ -66,10 +66,14 @@ func Executable() (string, error) {
 }
 
 // Platform detects the running agent's platform and install type (deb/rpm
-// when the package owns the executable, binary otherwise).
+// when the package owns the executable, msi when the Windows MSI registered
+// it, binary otherwise).
 func Platform(ctx context.Context, r Runner) agentrelease.Platform {
 	exe, _ := Executable()
 	in := agentfacts.InstallInputs{GOOS: runtime.GOOS, Executable: exe}
+	if runtime.GOOS == "windows" {
+		in.MSI = msiInstalled(exe)
+	}
 	if runtime.GOOS == "linux" && exe == agentfacts.PackagedExecutable {
 		out, err := r.Run(ctx, nil, "dpkg-query", "-W", "-f=${Status}", agentfacts.PackageName)
 		in.DpkgStatus, in.DpkgOK = string(out), err == nil

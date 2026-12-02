@@ -567,7 +567,7 @@ export interface components {
             /** @enum {string} */
             arch?: "" | "amd64" | "arm64";
             /** @enum {string} */
-            install_type?: "" | "deb" | "rpm" | "binary";
+            install_type?: "" | "deb" | "rpm" | "binary" | "msi";
             online?: boolean;
             /** Format: date-time */
             connected_at?: string;

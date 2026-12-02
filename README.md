@@ -173,7 +173,7 @@ installed by hand once per host (package or binary as above); after that:
   selected**, **Upgrade all outdated** and **Cancel** need `agents:manage`.
 - **Delivery**: the request reaches online agents at once over the command
   stream and offline agents when they connect. The agent downloads the artifact
-  for its platform (linux/windows, amd64/arm64, deb/rpm/binary) over the same
+  for its platform (linux/windows, amd64/arm64, deb/rpm/binary/msi) over the same
   mTLS ingest connection with its own credential.
 - **Verification**: the Ed25519 signature of the release manifest is checked
   against the release keys compiled into the agent, then size and SHA-256 of the
@@ -181,11 +181,12 @@ installed by hand once per host (package or binary as above); after that:
   downgrades need an explicit pin, never below 4.4.0.
 - **Install**: Linux needs systemd. deb and rpm installs upgrade through
   `dpkg -i` / `rpm -U` in a transient systemd unit, binary installs by an
-  atomic swap; Windows swaps the binary and restarts the service. Hosts without
+  atomic swap; Windows MSI installs install the next MSI with `msiexec`, other
+  Windows installs swap the binary and restart the service. Hosts without
   systemd report `unsupported_install`: upgrade them by hand.
 - **Rollback**: the new version must connect and submit within
   `upgrade.confirm_timeout_seconds` (default 300). Otherwise the previous
-  package (or binary) is put back and the request ends `rolled_back`.
+  package (deb/rpm/MSI, or binary) is put back and the request ends `rolled_back`.
 - **On the host**: `inventory-agent update -check` prints the current and the
   available version (exit 0 up to date, 10 upgrade available, 1 error, 2 another
   upgrade running); `inventory-agent update` upgrades now. `upgrade.enabled:

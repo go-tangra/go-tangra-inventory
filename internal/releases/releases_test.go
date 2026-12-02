@@ -464,3 +464,99 @@ func TestReleaseAndInfo(t *testing.T) {
 		t.Fatal("key ids")
 	}
 }
+
+// msiBundle adds agent-release-msi.json(.sig) with one MSI to the bundle d
+// of version; mutate may change that manifest before signing.
+func (s signer) msiBundle(t testing.TB, d, version string, mutate func(*agentrelease.Manifest)) {
+	t.Helper()
+	p := agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "msi"}
+	data := content(version, p, 300)
+	if err := os.WriteFile(filepath.Join(d, "inventory-agent-windows-amd64.msi"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	m := agentrelease.Manifest{Schema: 1, Version: version, CreatedAt: time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC), KeyID: s.keyID,
+		Artifacts: []agentrelease.Artifact{{OS: p.OS, Arch: p.Arch, InstallType: p.InstallType, File: "inventory-agent-windows-amd64.msi",
+			Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}}}
+	if mutate != nil {
+		mutate(&m)
+	}
+	b := m.Encode()
+	if err := os.WriteFile(filepath.Join(d, agentrelease.MSIManifestFile), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, agentrelease.MSISignatureFile), []byte(agentrelease.EncodeSignature(ed25519.Sign(s.priv, b))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMSIManifest: the MSI packages come with their own signed manifest;
+// an agent downloading one gets that manifest as the header, every other
+// platform keeps the main manifest (which old agents can parse).
+func TestMSIManifest(t *testing.T) {
+	s := newSigner(t)
+	mem := memstore.New()
+	svc, _ := newService(t, s, mem, "")
+	d := s.bundle(t, t.TempDir(), "4.5.0", 200, nil)
+	s.msiBundle(t, d, "4.5.0", nil)
+	rel, _, err := svc.ImportDir(context.Background(), d, store.ReleaseImport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rel.Artifacts) != len(platforms)+1 || len(rel.MSIManifest) == 0 || len(rel.MSISignature) != 64 {
+		t.Fatalf("release = %d artifacts, msi manifest %d bytes", len(rel.Artifacts), len(rel.MSIManifest))
+	}
+	msi := agentrelease.Platform{OS: "windows", Arch: "amd64", InstallType: "msi"}
+	st, err := svc.OpenArtifact(context.Background(), "4.5.0", msi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.keys.Verify(st.Header().Manifest, st.Header().Signature, st.Header().KeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := m.Artifact(msi); err != nil || a.File != "inventory-agent-windows-amd64.msi" {
+		t.Fatalf("msi header entry = %+v, %v", a, err)
+	}
+	st, _ = svc.OpenArtifact(context.Background(), "4.5.0", platforms[3])
+	if !bytes.Equal(st.Header().Manifest, rel.Manifest) {
+		t.Fatal("binary download must carry the main manifest")
+	}
+	refusals := map[string]func(d string){
+		"other version": func(d string) {
+			s.msiBundle(t, d, "4.5.0", func(m *agentrelease.Manifest) { m.Version = "4.5.1" })
+		},
+		"non-msi entry": func(d string) {
+			s.msiBundle(t, d, "4.5.0", func(m *agentrelease.Manifest) { m.Artifacts[0].InstallType = "binary" })
+		},
+		"bad signature": func(d string) {
+			s.msiBundle(t, d, "4.5.0", nil)
+			_ = os.WriteFile(filepath.Join(d, agentrelease.MSISignatureFile), []byte(agentrelease.EncodeSignature(make([]byte, 64))), 0o644)
+		},
+		"signature missing": func(d string) {
+			s.msiBundle(t, d, "4.5.0", nil)
+			_ = os.Remove(filepath.Join(d, agentrelease.MSISignatureFile))
+		},
+		"msi changed": func(d string) {
+			s.msiBundle(t, d, "4.5.0", nil)
+			_ = os.WriteFile(filepath.Join(d, "inventory-agent-windows-amd64.msi"), bytes.Repeat([]byte("x"), 300), 0o644)
+		},
+	}
+	for name, mutate := range refusals {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newService(t, s, memstore.New(), "")
+			d := s.bundle(t, t.TempDir(), "4.5.0", 200, nil)
+			mutate(d)
+			if _, _, err := svc.ImportDir(context.Background(), d, store.ReleaseImport); err == nil {
+				t.Fatal("imported")
+			}
+		})
+	}
+	t.Run("msi in the main manifest", func(t *testing.T) {
+		svc, _ := newService(t, s, memstore.New(), "")
+		d := s.bundle(t, t.TempDir(), "4.5.0", 200, func(m *agentrelease.Manifest) { m.Artifacts[3].InstallType = "msi" })
+		if _, _, err := svc.ImportDir(context.Background(), d, store.ReleaseImport); err == nil || !strings.Contains(err.Error(), "msi") {
+			t.Fatalf("import = %v", err)
+		}
+	})
+}

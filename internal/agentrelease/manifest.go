@@ -19,9 +19,16 @@ const (
 )
 
 // Files of a release directory.
+//
+// The MSI packages of a release are described by a second signed manifest
+// (same schema, version and key) listing only the msi artifacts: agents
+// before 4.6 parse agent-release.json strictly and refuse every platform
+// they do not know, so adding msi entries to it would stop their upgrades.
 const (
-	ManifestFile  = "agent-release.json"
-	SignatureFile = "agent-release.json.sig"
+	ManifestFile     = "agent-release.json"
+	SignatureFile    = "agent-release.json.sig"
+	MSIManifestFile  = "agent-release-msi.json"
+	MSISignatureFile = "agent-release-msi.json.sig"
 )
 
 // Verification errors. Callers map them to the closed reason codes

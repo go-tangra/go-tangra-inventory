@@ -38,7 +38,7 @@ func confirmOnSleep(t *testing.T, f *fixture) {
 }
 
 func TestApplyPackageConfirmed(t *testing.T) {
-	for _, p := range []agentrelease.Platform{debP, rpmP} {
+	for _, p := range []agentrelease.Platform{debP, rpmP, msiP} {
 		t.Run(p.InstallType, func(t *testing.T) {
 			f := staged(t, p, cmd45)
 			confirmOnSleep(t, f)
@@ -83,6 +83,22 @@ func TestApplyTimeoutRollsBackPackage(t *testing.T) {
 	}
 	if f.fs.exists(statePath) || f.fs.exists(filepath.Join(staging, "lock")) {
 		t.Fatal("state or lock left after the rollback report")
+	}
+}
+
+// An MSI install rolls back by installing the previous version's MSI kept
+// in staging (the package allows downgrades).
+func TestApplyTimeoutRollsBackMSI(t *testing.T) {
+	f := staged(t, msiP, cmd45)
+	err := f.u.Apply(context.Background(), statePath)
+	if err == nil || !strings.Contains(err.Error(), "start_timeout") {
+		t.Fatalf("apply = %v", err)
+	}
+	if got := f.inst.log(); !strings.Contains(got, "install msi agent-4.5.0-4.msi") || !strings.Contains(got, "install msi agent-4.4.0-4.msi downgrade=true; restart") {
+		t.Fatalf("rollback installer calls = %s", got)
+	}
+	if st := f.state(t); st.Phase != PhaseRolledBack || st.Reason != ReasonStartTimeout {
+		t.Fatalf("state = %+v", st)
 	}
 }
 
