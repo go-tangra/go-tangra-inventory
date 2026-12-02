@@ -49,8 +49,8 @@ type Windows struct {
 var _ selfupdate.Installer = (*Windows)(nil)
 
 // NewInstaller returns the installer of this platform.
-func NewInstaller(r Runner, configPath string) selfupdate.Installer {
-	return &Windows{SCM: serviceControl{name: WindowsService}, Start: startDetached, Swap: swapBinary, Restore: restoreBinary, Run: r, ConfigPath: configPath}
+func NewInstaller(_ Runner, configPath string) selfupdate.Installer {
+	return &Windows{SCM: serviceControl{name: WindowsService}, Start: startDetached, Swap: swapBinary, Restore: restoreBinary, Run: quietRunner{}, ConfigPath: configPath}
 }
 
 // Supported: Windows agents are binary or MSI installs.
@@ -104,6 +104,17 @@ func (w *Windows) InstallPackage(ctx context.Context, installType, artifact stri
 		return nil
 	}
 	return fmt.Errorf("upgrader: msiexec: %w", err)
+}
+
+// quietRunner runs a command without stdio pipes: msiexec writes nothing
+// (its verbose log goes to a file) and capturing its output kept the helper
+// waiting on a pipe handle that outlived msiexec.
+type quietRunner struct{}
+
+func (quietRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- msiexec with a staged, verified package
+	cmd.Env = append(os.Environ(), env...)
+	return nil, cmd.Run()
 }
 
 func msiexec() string {
