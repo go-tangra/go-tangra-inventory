@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,6 +39,8 @@ import (
 	"github.com/go-tangra/go-tangra-inventory/v4/internal/selfupdate"
 	"github.com/go-tangra/go-tangra-inventory/v4/internal/sender"
 	"github.com/go-tangra/go-tangra-inventory/v4/internal/store"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Upgrader is the agent's self-upgrade core (selfupdate.Updater).
@@ -206,7 +209,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("daemon: initial collect: %w", err)
 	}
-	if err := d.ensureEnrolled(ctx, inv.Identity); err != nil {
+	if err := d.enrollUntilReachable(ctx, inv.Identity); err != nil {
 		return fmt.Errorf("daemon: enroll: %w", err)
 	}
 	if d.newUpgrader != nil {
@@ -274,6 +277,58 @@ func (d *Daemon) ensureEnrolled(ctx context.Context, ident store.Identity) error
 	}
 	log.Printf("daemon: enrolled as agent %s", id)
 	return nil
+}
+
+// Enrollment waits for the ingest edge: a host that reaches the portal only
+// over a VPN may start (or be installed) while disconnected. Retries back off
+// exponentially from enrollRetryMin to enrollRetryMax, with jitter so a fleet
+// that comes online together does not enroll in lockstep. Variables, so tests
+// can shorten them.
+var (
+	enrollRetryMin = 5 * time.Second
+	enrollRetryMax = 5 * time.Minute
+)
+
+// enrollUntilReachable runs ensureEnrolled, retrying for as long as the
+// failure says the ingest edge could not be reached (no route, DNS failure,
+// timeout, overload). A refusal (wrong key or token, expired, not allowed from
+// this network) and a local error (unreadable key file) return at once: no
+// amount of waiting fixes those.
+func (d *Daemon) enrollUntilReachable(ctx context.Context, ident store.Identity) error {
+	wait := enrollRetryMin
+	for attempt := 1; ; attempt++ {
+		err := d.ensureEnrolled(ctx, ident)
+		if err == nil || !enrollUnreachable(err) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		sleep := wait/2 + time.Duration(rand.Int64N(int64(wait/2)+1))
+		log.Printf("daemon: enroll: ingest edge %s unreachable (attempt %d): %v; retrying in %s",
+			d.cfg.IngestEndpoint, attempt, err, sleep.Round(time.Second))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sleep):
+		}
+		if wait *= 2; wait > enrollRetryMax {
+			wait = enrollRetryMax
+		}
+	}
+}
+
+// enrollUnreachable reports whether an enroll error means the ingest edge was
+// not reached or could not answer, as opposed to refusing the enrollment.
+func enrollUnreachable(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Aborted:
+		return true
+	}
+	return false
 }
 
 // periodicLoop submits a freshly collected inventory on the configured interval.
